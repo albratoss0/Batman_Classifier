@@ -24,27 +24,31 @@ BATMAN_FILMS = [
 #-------Step 1: Collect Movie Data from OMDB API-------#
 def get_omdb_data(imdb_id):
     """"Query OMDb API for a singel Movie By IMDb ID"""
+    # Build the OMDb request URL using the film's IMDb ID and API key
     url = f"http://www.omdbapi.com/?i={imdb_id}&apikey={OMDB_API_KEY}"
     response = requests.get(url)
     data = response.json()
 
-    #Extract rotten tomatoes score from rating array
+    # Extract Rotten Tomatoes and Metacritic scores from the Ratings array
     rt_score = None
     metacritic_score = None
     if "Ratings" in data:
       for rating in data["Ratings"]:
         if rating["Source"] == "Rotten Tomatoes":
+            # Convert percentage string (e.g. "73%") to integer
             rt_score = int(rating["Value"].replace("%", ""))
         elif rating["Source"] == "Metacritic":
+            # Extract numeric score from "score/100" format
             metacritic_score = int(rating["Value"].split("/")[0])
 
-    # Parse box office 
+    # Parse box office revenue string (e.g. "$534,987,076") into an integer
     box_office = data.get("BoxOffice", None)
     if box_office != "N/A" and box_office:
        box_office = int(box_office.replace("$", "").replace(",", ""))
     else:
          box_office = None
 
+    # Return normalized metrics, treating "N/A" IMDb ratings as None
     return {
        "imdb_rating": float(data.get("imdbRating", 0)) if
     data.get("imdbRating", "N/A") != "N/A" else None,
@@ -56,6 +60,7 @@ def get_omdb_data(imdb_id):
 def collect_film_data():
     """Collect OMDb data for all Batman films."""
     records = []
+    # Iterate through each configured Batman film and merge metadata with OMDb metrics
     for film in BATMAN_FILMS:
         print(f"Fetching OMDb data for: {film['title']} ({film['year']})")
         omdb_data = get_omdb_data(film["imdb_id"])
@@ -87,10 +92,12 @@ if __name__ == "__main__":
     #----Step 2: Pull Audience Reviews from TMDB API----#
     def get_tmdb_reviews(tmdb_id):
         """Fetch audiance reviews from TMDB for a single film """
+        # Query TMDB's movie reviews endpoint using both API key and Bearer header
         url = f"https://api.themoviedb.org/3/movie/{tmdb_id}/reviews?api_key={TMDB_API_KEY}"
         headers = {"Authorization": f"Bearer {TMDB_API_KEY}"}
         response = requests.get(url, headers=headers)
         data = response.json()
+        # Extract only the text content of each review
         reviews = []
         if "results" in data:
             for review in data["results"]:
@@ -99,6 +106,7 @@ if __name__ == "__main__":
 
     def collect_tmdb_reviews(df):
         """Collect TMDB reviews for all films in the DataFrame."""
+        # Map each film's IMDb ID to its list of TMDB review texts
         all_reviews = {}
         for _, row in df.iterrows():
             print(f"Fetching TMDB reviews for: {row['title']} ({row['year']})")
@@ -115,9 +123,11 @@ if __name__ == "__main__":
     #----Step 3: Perform Sentiment Analysis on Reviews----#
     def analyze_sentiment(reviews):
         """Calculate average sentiment polarity for a list of reviews."""
+        # Neutral fallback when a film has no reviews on TMDB
         if not reviews:
             return 0.0
         polarities = []
+        # Compute TextBlob polarity (-1.0 negative to +1.0 positive) per review
         for review in reviews:
             blob = TextBlob(review)
             polarities.append(blob.sentiment.polarity)
@@ -126,6 +136,7 @@ if __name__ == "__main__":
     def add_sentiment_scores(df, all_reviews):
         """Add sentiment scores to the DataFrame."""
         sentiments = []
+        # Score each film based on its collected reviews
         for _, row in df.iterrows():
             reviews = all_reviews.get(row["imdb_id"], [])
             score = analyze_sentiment(reviews)
@@ -143,11 +154,13 @@ def normalize_column(series):
     """Min-Max normalize a pandas Series to 0-100 scale."""
     min_val = series.min()
     max_val = series.max()
+    # Guard against all-missing or constant columns to avoid division by zero / NaN
     if pd.isna(min_val) or pd.isna(max_val) or min_val == max_val:
         return pd.Series([50.0] * len(series), index=series.index)  # If all values are the same or missing, return 50
     return ((series - min_val) / (max_val - min_val)) * 100
 def build_scoring_model(df):
     """Build weighted composite score for each film."""
+    # Impute missing numeric values with the column median before normalizing to 0-100
     df["imdb_norm"] = normalize_column(df["imdb_rating"].fillna(df["imdb_rating"].median()))
     df["rt_norm"] = normalize_column(df["rt_score"].fillna(df["rt_score"].median()))
     df["metacritic_norm"] = normalize_column(df["metacritic_score"].fillna(df["metacritic_score"].median()))
@@ -164,11 +177,13 @@ def build_scoring_model(df):
         "metacritic_norm": 0.10,
     }
 
+    # Combine normalized dimensions into a single weighted composite score (0-100)
     df["batman_score"] = sum(df[col] * weight for col, weight in weights.items())
 
     return df
 def rank_actors(df):
     """Group by actor and compute average Batman Scores."""
+    # Aggregate film scores, film counts, and titles per actor, sorted highest to lowest
     actor_scores = df.groupby("actor").agg(batman_score=("batman_score", "mean"), num_films=("title", "count"), films=("title", lambda x: ", ".join(x)),).sort_values(by="batman_score", ascending=False).reset_index()
     return actor_scores
 if __name__ == "__main__":
@@ -177,6 +192,7 @@ if __name__ == "__main__":
     df = build_scoring_model(df)
     actor_scores = rank_actors(df)
 
+    # Display ranked leaderboard and overall winner
     print("\n" + "=" * 60)
     print("FINAL BATMAN RANKINGS")
     print("=" * 60)
@@ -194,6 +210,7 @@ if __name__ == "__main__":
 def create_ranking_chart(actor_scores):
     """Create a horizontal bar chart ranking actors."""
     fig, ax = plt.subplots(figsize=(10, 6))
+    # Map composite scores (0-100) onto a Red-Yellow-Green color gradient
     colors = plt.cm.RdYlGn(actor_scores["batman_score"] / 100)
 
     bars= ax.barh(actor_scores["actor"], 
@@ -201,7 +218,7 @@ def create_ranking_chart(actor_scores):
                     color=colors,
                     edgecolor='black',
                     linewidth=0.5)
-    #Add score labels to bars
+    # Add score labels to bars
     for bar, score in zip(bars, actor_scores["batman_score"]):
         ax.text(
             bar.get_width() + 1,
@@ -212,11 +229,13 @@ def create_ranking_chart(actor_scores):
             fontsize=11,
         )
 
+    # Configure axis labels, title, and place highest-ranked actor at the top
     ax.set_xlabel("Composite Batman Score (0-100)", fontsize=12)
     ax.set_title("Who Is the Best Batman? The Data Decides.", fontsize=14, fontweight="bold")
     ax.set_xlim(0, 105)
     ax.invert_yaxis()
 
+    # Save the chart to disk and display it
     plt.tight_layout()
     plt.savefig("batman_rankings.png", dpi=150, bbox_inches="tight")
     plt.show()
